@@ -3,7 +3,9 @@ import numpy as np
 from collections import deque
 
 from cereal import log
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.lateral import get_friction
+from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
@@ -33,6 +35,14 @@ LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 FRICTION_THRESHOLD = 0.3
 VERSION = 0
 
+SIENNA_CURVATURE_DAMPING_START_SPEED = 70 * CV.MPH_TO_MS
+SIENNA_CURVATURE_DAMPING_FULL_SPEED = 80 * CV.MPH_TO_MS
+SIENNA_CURVATURE_DAMPING_TIME_CONSTANT = 0.2
+SIENNA_CURVATURE_DAMPING_MAX_BLEND = 0.3
+SIENNA_STRAIGHT_ROAD_FILTER_TIME_CONSTANT = 1.0
+SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL = 0.1
+SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL = 0.25
+
 
 class LatControlTorque(LatControl):
   def __init__(self, CP, CP_SP, CI, dt):
@@ -47,6 +57,9 @@ class LatControlTorque(LatControl):
     self.lat_accel_request_buffer = deque([0.] * self.lat_accel_request_buffer_len , maxlen=self.lat_accel_request_buffer_len)
     self.previous_measurement = 0.0
     self.measurement_rate_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
+    self.sienna_curvature_damping = CP.carFingerprint == TOYOTA.TOYOTA_SIENNA
+    self.desired_curvature_filter = FirstOrderFilter(0.0, SIENNA_CURVATURE_DAMPING_TIME_CONSTANT, self.dt, initialized=False)
+    self.slow_desired_lateral_accel_filter = FirstOrderFilter(0.0, SIENNA_STRAIGHT_ROAD_FILTER_TIME_CONSTANT, self.dt, initialized=False)
 
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
 
@@ -68,9 +81,25 @@ class LatControlTorque(LatControl):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION
     if not active:
+      self.desired_curvature_filter.x = desired_curvature
+      self.desired_curvature_filter.initialized = True
+      self.slow_desired_lateral_accel_filter.x = desired_curvature * CS.vEgo ** 2
+      self.slow_desired_lateral_accel_filter.initialized = True
       output_torque = 0.0
       pid_log.active = False
     else:
+      filtered_desired_curvature = self.desired_curvature_filter.update(desired_curvature)
+      slow_desired_lateral_accel = self.slow_desired_lateral_accel_filter.update(desired_curvature * CS.vEgo ** 2)
+      if self.sienna_curvature_damping:
+        speed_blend = np.interp(CS.vEgo,
+                                [SIENNA_CURVATURE_DAMPING_START_SPEED, SIENNA_CURVATURE_DAMPING_FULL_SPEED],
+                                [0.0, SIENNA_CURVATURE_DAMPING_MAX_BLEND])
+        straight_road_blend = np.interp(abs(slow_desired_lateral_accel),
+                                        [SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL, SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL],
+                                        [1.0, 0.0])
+        damping_blend = speed_blend * straight_road_blend
+        desired_curvature = np.interp(damping_blend, [0.0, 1.0], [desired_curvature, filtered_desired_curvature])
+
       measured_curvature = -VM.calc_curvature(math.radians(CS.steeringAngleDeg - params.angleOffsetDeg), CS.vEgo, params.roll)
       roll_compensation = params.roll * ACCELERATION_DUE_TO_GRAVITY
       curvature_deadzone = abs(VM.calc_curvature(math.radians(self.steering_angle_deadzone_deg), CS.vEgo, 0.0))
