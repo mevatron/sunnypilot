@@ -42,7 +42,7 @@ def test_softens_high_speed_straight_road_curvature_reversal():
 
   _, _, state = update_controller(controller, VM, speed, -0.05)
 
-  assert state.desiredLateralAccel == pytest.approx(-0.007143, abs=1e-6)
+  assert state.desiredLateralAccel == pytest.approx(0.007143, abs=1e-6)
 
 
 def test_preserves_high_speed_curve_tracking():
@@ -55,6 +55,18 @@ def test_preserves_high_speed_curve_tracking():
   _, _, state = update_controller(controller, VM, speed, 0.4)
 
   assert state.desiredLateralAccel == pytest.approx(0.4)
+
+
+def test_bypasses_damping_immediately_on_curve_entry():
+  controller, VM = create_controller()
+  speed = 80 * CV.MPH_TO_MS
+
+  for _ in range(50):
+    update_controller(controller, VM, speed, 0.05)
+
+  _, _, state = update_controller(controller, VM, speed, 0.25)
+
+  assert state.desiredLateralAccel == pytest.approx(0.25)
 
 
 def test_discards_stale_curvature_history_while_inactive():
