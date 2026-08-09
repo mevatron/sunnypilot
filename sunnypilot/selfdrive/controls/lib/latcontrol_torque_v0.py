@@ -38,7 +38,7 @@ VERSION = 0
 SIENNA_CURVATURE_DAMPING_START_SPEED = 70 * CV.MPH_TO_MS
 SIENNA_CURVATURE_DAMPING_FULL_SPEED = 80 * CV.MPH_TO_MS
 SIENNA_CURVATURE_DAMPING_TIME_CONSTANT = 0.2
-SIENNA_CURVATURE_DAMPING_MAX_BLEND = 0.45
+SIENNA_CURVATURE_DAMPING_MAX_BLEND = 0.6
 SIENNA_STRAIGHT_ROAD_FILTER_TIME_CONSTANT = 1.0
 SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL = 0.1
 SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL = 0.25
@@ -89,7 +89,8 @@ class LatControlTorque(LatControl):
       pid_log.active = False
     else:
       filtered_desired_curvature = self.desired_curvature_filter.update(desired_curvature)
-      slow_desired_lateral_accel = self.slow_desired_lateral_accel_filter.update(desired_curvature * CS.vEgo ** 2)
+      raw_desired_lateral_accel = desired_curvature * CS.vEgo ** 2
+      slow_desired_lateral_accel = self.slow_desired_lateral_accel_filter.update(raw_desired_lateral_accel)
       if self.sienna_curvature_damping:
         speed_blend = np.interp(CS.vEgo,
                                 [SIENNA_CURVATURE_DAMPING_START_SPEED, SIENNA_CURVATURE_DAMPING_FULL_SPEED],
@@ -97,6 +98,8 @@ class LatControlTorque(LatControl):
         straight_road_blend = np.interp(abs(slow_desired_lateral_accel),
                                         [SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL, SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL],
                                         [1.0, 0.0])
+        if abs(raw_desired_lateral_accel) + 1e-6 >= SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL:
+          straight_road_blend = 0.0
         damping_blend = speed_blend * straight_road_blend
         desired_curvature = np.interp(damping_blend, [0.0, 1.0], [desired_curvature, filtered_desired_curvature])
 
