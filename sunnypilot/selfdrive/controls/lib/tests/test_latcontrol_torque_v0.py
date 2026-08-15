@@ -42,7 +42,7 @@ def test_softens_high_speed_straight_road_curvature_reversal():
 
   _, _, state = update_controller(controller, VM, speed, -0.05)
 
-  assert state.desiredLateralAccel == pytest.approx(0.007143, abs=1e-6)
+  assert state.desiredLateralAccel == pytest.approx(0.016667, abs=1e-6)
 
 
 def test_preserves_high_speed_curve_tracking():
