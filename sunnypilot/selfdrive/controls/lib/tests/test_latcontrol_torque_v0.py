@@ -45,6 +45,15 @@ def test_softens_high_speed_straight_road_curvature_reversal():
   assert state.desiredLateralAccel == pytest.approx(0.016667, abs=1e-6)
 
 
+def test_reduces_high_speed_step_response_with_upstream_gains():
+  controller, VM = create_controller()
+  speed = 80 * CV.MPH_TO_MS
+
+  output_torque, _, _ = update_controller(controller, VM, speed, 0.2)
+
+  assert output_torque == pytest.approx(-0.306867, abs=1e-6)
+
+
 def test_preserves_high_speed_curve_tracking():
   controller, VM = create_controller()
   speed = 80 * CV.MPH_TO_MS
