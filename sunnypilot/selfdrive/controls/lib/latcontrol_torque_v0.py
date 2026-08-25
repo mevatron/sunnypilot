@@ -24,8 +24,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext import La
 # Additionally, there is friction in the steering wheel that needs
 # to be overcome to move it at all, this is compensated for too.
 
-KP = 0.8
-KI = 0.15
+KP = 1.0
+KI = 0.3
 KD = 0.0
 INTERP_SPEEDS = [1, 1.5, 2.0, 3.0, 5, 7.5, 10, 15, 30]
 KP_INTERP = [250, 120, 65, 30, 11.5, 5.5, 3.5, 2.0, KP]
@@ -42,6 +42,7 @@ SIENNA_CURVATURE_DAMPING_MAX_BLEND = 0.7
 SIENNA_STRAIGHT_ROAD_FILTER_TIME_CONSTANT = 1.0
 SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL = 0.1
 SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL = 0.25
+SIENNA_RATE_DAMPING_GAIN = 0.1
 
 
 class LatControlTorque(LatControl):
@@ -50,14 +51,15 @@ class LatControlTorque(LatControl):
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
-    self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, KD, rate=1/self.dt)
+    self.sienna_curvature_damping = CP.carFingerprint == TOYOTA.TOYOTA_SIENNA
+    derivative_gain = SIENNA_RATE_DAMPING_GAIN if self.sienna_curvature_damping else KD
+    self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, derivative_gain, rate=1/self.dt)
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.lat_accel_request_buffer_len = int(LAT_ACCEL_REQUEST_BUFFER_SECONDS / self.dt)
     self.lat_accel_request_buffer = deque([0.] * self.lat_accel_request_buffer_len , maxlen=self.lat_accel_request_buffer_len)
-    self.previous_measurement = 0.0
+    self.previous_measurement = None
     self.measurement_rate_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
-    self.sienna_curvature_damping = CP.carFingerprint == TOYOTA.TOYOTA_SIENNA
     self.desired_curvature_filter = FirstOrderFilter(0.0, SIENNA_CURVATURE_DAMPING_TIME_CONSTANT, self.dt, initialized=False)
     self.slow_desired_lateral_accel_filter = FirstOrderFilter(0.0, SIENNA_STRAIGHT_ROAD_FILTER_TIME_CONSTANT, self.dt, initialized=False)
 
@@ -85,12 +87,15 @@ class LatControlTorque(LatControl):
       self.desired_curvature_filter.initialized = True
       self.slow_desired_lateral_accel_filter.x = desired_curvature * CS.vEgo ** 2
       self.slow_desired_lateral_accel_filter.initialized = True
+      self.previous_measurement = None
+      self.measurement_rate_filter.x = 0.0
       output_torque = 0.0
       pid_log.active = False
     else:
       filtered_desired_curvature = self.desired_curvature_filter.update(desired_curvature)
       raw_desired_lateral_accel = desired_curvature * CS.vEgo ** 2
       slow_desired_lateral_accel = self.slow_desired_lateral_accel_filter.update(raw_desired_lateral_accel)
+      rate_damping_blend = 0.0
       if self.sienna_curvature_damping:
         speed_blend = np.interp(CS.vEgo,
                                 [SIENNA_CURVATURE_DAMPING_START_SPEED, SIENNA_CURVATURE_DAMPING_FULL_SPEED],
@@ -101,6 +106,16 @@ class LatControlTorque(LatControl):
         if abs(raw_desired_lateral_accel) + 1e-6 >= SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL:
           straight_road_blend = 0.0
         damping_blend = speed_blend * straight_road_blend
+        rate_damping_speed_blend = np.interp(CS.vEgo,
+                                             [SIENNA_CURVATURE_DAMPING_START_SPEED, SIENNA_CURVATURE_DAMPING_FULL_SPEED],
+                                             [0.0, 1.0])
+        rate_damping_straight_road_blend = np.interp(abs(raw_desired_lateral_accel),
+                                                     [SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL,
+                                                      SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL],
+                                                     [1.0, 0.0])
+        if abs(raw_desired_lateral_accel) + 1e-6 >= SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL:
+          rate_damping_straight_road_blend = 0.0
+        rate_damping_blend = rate_damping_speed_blend * rate_damping_straight_road_blend
         desired_curvature = np.interp(damping_blend, [0.0, 1.0], [desired_curvature, filtered_desired_curvature])
 
       measured_curvature = -VM.calc_curvature(math.radians(CS.steeringAngleDeg - params.angleOffsetDeg), CS.vEgo, params.roll)
@@ -117,7 +132,8 @@ class LatControlTorque(LatControl):
       desired_lateral_jerk = (future_desired_lateral_accel - expected_lateral_accel) / lat_delay
 
       measurement = measured_curvature * CS.vEgo ** 2
-      measurement_rate = self.measurement_rate_filter.update((measurement - self.previous_measurement) / self.dt)
+      measurement_rate = 0.0 if self.previous_measurement is None else \
+        self.measurement_rate_filter.update((measurement - self.previous_measurement) / self.dt)
       self.previous_measurement = measurement
 
       setpoint = lat_delay * desired_lateral_jerk + expected_lateral_accel
@@ -133,7 +149,7 @@ class LatControlTorque(LatControl):
 
       freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
       output_lataccel = self.pid.update(pid_log.error,
-                                       -measurement_rate,
+                                       -measurement_rate * rate_damping_blend,
                                         feedforward=ff,
                                         speed=CS.vEgo,
                                         freeze_integrator=freeze_integrator)
