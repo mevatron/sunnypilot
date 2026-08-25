@@ -24,9 +24,10 @@ def create_controller(car_name=TOYOTA.TOYOTA_SIENNA):
   return controller, VehicleModel(CP)
 
 
-def update_controller(controller, VM, speed, desired_lateral_accel, active=True):
+def update_controller(controller, VM, speed, desired_lateral_accel, active=True, steering_angle_deg=0.0):
   CS = car.CarState.new_message()
   CS.vEgo = speed
+  CS.steeringAngleDeg = steering_angle_deg
   params = log.LiveParametersData.new_message()
   pose = Pose.from_live_pose(generate_livePose().livePose)
   desired_curvature = desired_lateral_accel / speed ** 2
@@ -45,13 +46,53 @@ def test_softens_high_speed_straight_road_curvature_reversal():
   assert state.desiredLateralAccel == pytest.approx(0.016667, abs=1e-6)
 
 
-def test_reduces_high_speed_step_response_with_upstream_gains():
+def test_adds_rate_damping_to_high_speed_straight_road_motion():
   controller, VM = create_controller()
   speed = 80 * CV.MPH_TO_MS
 
-  output_torque, _, _ = update_controller(controller, VM, speed, 0.2)
+  for _ in range(50):
+    update_controller(controller, VM, speed, 0.0)
 
-  assert output_torque == pytest.approx(-0.306867, abs=1e-6)
+  _, _, state = update_controller(controller, VM, speed, 0.0, steering_angle_deg=0.1)
+
+  assert state.d > 0.0
+
+
+def test_does_not_add_rate_damping_kick_on_reengagement():
+  controller, VM = create_controller()
+  speed = 80 * CV.MPH_TO_MS
+
+  update_controller(controller, VM, speed, 0.0, active=False, steering_angle_deg=0.1)
+  _, _, state = update_controller(controller, VM, speed, 0.0, steering_angle_deg=0.1)
+
+  assert state.d == 0.0
+
+
+@pytest.mark.parametrize("speed,desired_lateral_accel", [
+  (69 * CV.MPH_TO_MS, 0.0),
+  (80 * CV.MPH_TO_MS, 0.25),
+])
+def test_bypasses_rate_damping_outside_high_speed_straights(speed, desired_lateral_accel):
+  controller, VM = create_controller()
+
+  for _ in range(50):
+    update_controller(controller, VM, speed, desired_lateral_accel)
+
+  _, _, state = update_controller(controller, VM, speed, desired_lateral_accel, steering_angle_deg=0.1)
+
+  assert state.d == 0.0
+
+
+def test_does_not_add_rate_damping_to_other_toyota_platforms():
+  controller, VM = create_controller(TOYOTA.TOYOTA_COROLLA_TSS2)
+  speed = 80 * CV.MPH_TO_MS
+
+  for _ in range(50):
+    update_controller(controller, VM, speed, 0.0)
+
+  _, _, state = update_controller(controller, VM, speed, 0.0, steering_angle_deg=0.1)
+
+  assert state.d == 0.0
 
 
 def test_preserves_high_speed_curve_tracking():
