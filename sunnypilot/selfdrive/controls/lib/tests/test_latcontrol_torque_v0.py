@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from cereal import car, log
@@ -34,21 +36,27 @@ def update_controller(controller, VM, speed, desired_lateral_accel, active=True,
   return controller.update(active, CS, VM, params, False, desired_curvature, pose, False, 0.2)
 
 
-def test_softens_high_speed_straight_road_curvature_reversal():
+def test_strongly_attenuates_one_hz_straight_road_demand_at_70_mph():
   controller, VM = create_controller()
-  speed = 80 * CV.MPH_TO_MS
+  speed = 70 * CV.MPH_TO_MS
+  raw, filtered = [], []
 
-  for _ in range(50):
-    update_controller(controller, VM, speed, 0.05)
+  for frame in range(1200):
+    desired_lateral_accel = 0.08 * math.sin(2 * math.pi * frame * DT_CTRL)
+    _, _, state = update_controller(controller, VM, speed, desired_lateral_accel)
+    if frame >= 200:
+      raw.append(desired_lateral_accel)
+      filtered.append(state.desiredLateralAccel)
 
-  _, _, state = update_controller(controller, VM, speed, -0.05)
+  raw_rms = math.sqrt(sum(value ** 2 for value in raw) / len(raw))
+  filtered_rms = math.sqrt(sum(value ** 2 for value in filtered) / len(filtered))
 
-  assert state.desiredLateralAccel == pytest.approx(0.016667, abs=1e-6)
+  assert filtered_rms / raw_rms < 0.35
 
 
 def test_adds_rate_damping_to_high_speed_straight_road_motion():
   controller, VM = create_controller()
-  speed = 80 * CV.MPH_TO_MS
+  speed = 70 * CV.MPH_TO_MS
 
   for _ in range(50):
     update_controller(controller, VM, speed, 0.0)
@@ -69,7 +77,7 @@ def test_does_not_add_rate_damping_kick_on_reengagement():
 
 
 @pytest.mark.parametrize("speed,desired_lateral_accel", [
-  (69 * CV.MPH_TO_MS, 0.0),
+  (64 * CV.MPH_TO_MS, 0.0),
   (80 * CV.MPH_TO_MS, 0.25),
 ])
 def test_bypasses_rate_damping_outside_high_speed_straights(speed, desired_lateral_accel):
@@ -134,11 +142,23 @@ def test_discards_stale_curvature_history_while_inactive():
 
 def test_preserves_sienna_behavior_below_activation_speed():
   controller, VM = create_controller()
-  speed = 69 * CV.MPH_TO_MS
+  speed = 64 * CV.MPH_TO_MS
 
   for desired_lateral_accel in [0.05, -0.05] * 10:
     _, _, state = update_controller(controller, VM, speed, desired_lateral_accel)
     assert state.desiredLateralAccel == pytest.approx(desired_lateral_accel)
+
+
+def test_partially_softens_straight_road_demand_within_activation_ramp():
+  controller, VM = create_controller()
+  speed = 67.5 * CV.MPH_TO_MS
+
+  for _ in range(500):
+    update_controller(controller, VM, speed, 0.05)
+
+  _, _, state = update_controller(controller, VM, speed, -0.05)
+
+  assert state.desiredLateralAccel == pytest.approx(-0.00098, abs=1e-4)
 
 
 def test_does_not_change_other_toyota_platforms():
