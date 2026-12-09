@@ -127,6 +127,23 @@ def test_bypasses_damping_immediately_on_curve_entry():
   assert state.desiredLateralAccel == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_curve_bypass_has_no_large_setpoint_step_at_cutoff(sign):
+  controller, VM = create_controller()
+  speed = 80 * CV.MPH_TO_MS
+
+  for _ in range(50):
+    update_controller(controller, VM, speed, sign * 0.05)
+
+  targets = []
+  for request in (0.249, 0.25, 0.249):
+    _, _, state = update_controller(controller, VM, speed, sign * request)
+    targets.append(state.desiredLateralAccel)
+
+  assert targets[1] == pytest.approx(sign * 0.25)
+  assert max(abs(a - b) for a, b in zip(targets, targets[1:], strict=False)) < 0.003
+
+
 def test_discards_stale_curvature_history_while_inactive():
   controller, VM = create_controller()
   speed = 80 * CV.MPH_TO_MS

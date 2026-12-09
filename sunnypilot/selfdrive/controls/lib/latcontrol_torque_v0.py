@@ -103,19 +103,18 @@ class LatControlTorque(LatControl):
         straight_road_blend = np.interp(abs(slow_desired_lateral_accel),
                                         [SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL, SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL],
                                         [1.0, 0.0])
-        if abs(raw_desired_lateral_accel) + 1e-6 >= SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL:
-          straight_road_blend = 0.0
-        damping_blend = speed_blend * straight_road_blend
         rate_damping_speed_blend = np.interp(CS.vEgo,
                                              [SIENNA_CURVATURE_DAMPING_START_SPEED, SIENNA_CURVATURE_DAMPING_FULL_SPEED],
                                              [0.0, 1.0])
-        rate_damping_straight_road_blend = np.interp(abs(raw_desired_lateral_accel),
-                                                     [SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL,
-                                                      SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL],
-                                                     [1.0, 0.0])
+        raw_straight_road_blend = np.interp(abs(raw_desired_lateral_accel),
+                                           [SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL,
+                                            SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL],
+                                           [1.0, 0.0])
         if abs(raw_desired_lateral_accel) + 1e-6 >= SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL:
-          rate_damping_straight_road_blend = 0.0
-        rate_damping_blend = rate_damping_speed_blend * rate_damping_straight_road_blend
+          raw_straight_road_blend = 0.0
+        # Fade the filter out even if the slow request has not caught up to the curve.
+        damping_blend = speed_blend * min(straight_road_blend, raw_straight_road_blend)
+        rate_damping_blend = rate_damping_speed_blend * raw_straight_road_blend
         desired_curvature = np.interp(damping_blend, [0.0, 1.0], [desired_curvature, filtered_desired_curvature])
 
       measured_curvature = -VM.calc_curvature(math.radians(CS.steeringAngleDeg - params.angleOffsetDeg), CS.vEgo, params.roll)
