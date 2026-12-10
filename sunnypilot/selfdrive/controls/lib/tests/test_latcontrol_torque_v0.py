@@ -76,12 +76,10 @@ def test_does_not_add_rate_damping_kick_on_reengagement():
   assert state.d == 0.0
 
 
-@pytest.mark.parametrize("speed,desired_lateral_accel", [
-  (64 * CV.MPH_TO_MS, 0.0),
-  (80 * CV.MPH_TO_MS, 0.25),
-])
-def test_bypasses_rate_damping_outside_high_speed_straights(speed, desired_lateral_accel):
+@pytest.mark.parametrize("desired_lateral_accel", [0.0, 0.4])
+def test_bypasses_rate_damping_below_activation_speed(desired_lateral_accel):
   controller, VM = create_controller()
+  speed = 64 * CV.MPH_TO_MS
 
   for _ in range(50):
     update_controller(controller, VM, speed, desired_lateral_accel)
@@ -91,15 +89,46 @@ def test_bypasses_rate_damping_outside_high_speed_straights(speed, desired_later
   assert state.d == 0.0
 
 
-def test_does_not_add_rate_damping_to_other_toyota_platforms():
+@pytest.mark.parametrize("desired_lateral_accel", [0.0, 0.4])
+def test_does_not_add_rate_damping_to_other_toyota_platforms(desired_lateral_accel):
   controller, VM = create_controller(TOYOTA.TOYOTA_COROLLA_TSS2)
   speed = 80 * CV.MPH_TO_MS
 
   for _ in range(50):
-    update_controller(controller, VM, speed, 0.0)
+    update_controller(controller, VM, speed, desired_lateral_accel)
 
-  _, _, state = update_controller(controller, VM, speed, 0.0, steering_angle_deg=0.1)
+  _, _, state = update_controller(controller, VM, speed, desired_lateral_accel, steering_angle_deg=0.1)
 
+  assert state.d == 0.0
+
+
+def test_adds_limited_rate_damping_on_steady_high_speed_curves():
+  speed = 80 * CV.MPH_TO_MS
+  damping = []
+
+  for request in (0.0, 0.4):
+    controller, VM = create_controller()
+    for _ in range(50):
+      update_controller(controller, VM, speed, request)
+
+    _, _, state = update_controller(controller, VM, speed, request, steering_angle_deg=0.1)
+    assert state.desiredLateralAccel == pytest.approx(request)
+    damping.append(state.d)
+
+  straight_damping, curve_damping = damping
+  assert 0.0 < curve_damping < straight_damping
+
+
+@pytest.mark.parametrize("before,after", [(0.05, 0.4), (0.5, 0.3)])
+def test_does_not_add_rate_damping_during_a_change_in_requested_turn(before, after):
+  controller, VM = create_controller()
+  speed = 80 * CV.MPH_TO_MS
+  for _ in range(50):
+    update_controller(controller, VM, speed, before)
+
+  _, _, state = update_controller(controller, VM, speed, after, steering_angle_deg=0.1)
+
+  assert state.desiredLateralAccel == pytest.approx(after)
   assert state.d == 0.0
 
 

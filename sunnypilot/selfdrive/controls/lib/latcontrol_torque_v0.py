@@ -43,6 +43,8 @@ SIENNA_STRAIGHT_ROAD_FILTER_TIME_CONSTANT = 1.0
 SIENNA_STRAIGHT_ROAD_FULL_DAMPING_LAT_ACCEL = 0.1
 SIENNA_STRAIGHT_ROAD_NO_DAMPING_LAT_ACCEL = 0.25
 SIENNA_RATE_DAMPING_GAIN = 0.1
+SIENNA_CURVE_RATE_DAMPING_MAX_BLEND = 0.25
+SIENNA_CURVE_RATE_DAMPING_MAX_REQUEST_DELTA = 0.1  # m/s²
 
 
 class LatControlTorque(LatControl):
@@ -114,8 +116,14 @@ class LatControlTorque(LatControl):
           raw_straight_road_blend = 0.0
         # Fade the filter out even if the slow request has not caught up to the curve.
         damping_blend = speed_blend * min(straight_road_blend, raw_straight_road_blend)
-        rate_damping_blend = rate_damping_speed_blend * raw_straight_road_blend
         desired_curvature = np.interp(damping_blend, [0.0, 1.0], [desired_curvature, filtered_desired_curvature])
+
+        # Add rate feedback only when the current and slow requests agree on the turn.
+        request_delta = abs(raw_desired_lateral_accel - slow_desired_lateral_accel)
+        curve_rate_blend = (1.0 - straight_road_blend) * np.interp(request_delta,
+                                                                 [0.0, SIENNA_CURVE_RATE_DAMPING_MAX_REQUEST_DELTA],
+                                                                 [SIENNA_CURVE_RATE_DAMPING_MAX_BLEND, 0.0])
+        rate_damping_blend = rate_damping_speed_blend * max(raw_straight_road_blend, curve_rate_blend)
 
       measured_curvature = -VM.calc_curvature(math.radians(CS.steeringAngleDeg - params.angleOffsetDeg), CS.vEgo, params.roll)
       roll_compensation = params.roll * ACCELERATION_DUE_TO_GRAVITY
