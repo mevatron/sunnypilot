@@ -1,0 +1,16 @@
+# Private replay workspace (may be a link to storage outside the checkout).
+/work
+/routes/
+/schema/
+__pycache__/
+*.bin
+*.npz
+*.npy
+*.csv
+*.log
+*.hevc
+*.zst
+*.bz2
+*.capnp.*
+/extract
+/read

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Reproduce the original search in order; only reuse cache within the same prepared workspace.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+export OPENBLAS_NUM_THREADS=1
+jobs=${JOBS:-4}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive integer" >&2; exit 2; }
+trials() {
+  xargs -r -P "$jobs" -n 4 python replay.py grid "$@" --trial
+}
+
+python replay.py off
+python grid/score.py jobs | trials
+python grid/score.py select
+python grid/score.py check
+python grid/checks.py
+for stage in medium fine; do
+  python grid/refine/search.py "$stage" | trials --refine
+  python grid/refine/evaluate.py "$stage"
+done
+python grid/refine/evaluate.py check
+python grid/refine/search.py probes | trials --refine
+python grid/refine/validate.py
+python grid/pareto/expand.py | trials --refine
+python grid/pareto/score_expansion.py

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Build the two host-side extractors and decode one route in segment order.
+set -euo pipefail
+umask 077
+if (( $# == 0 )); then
+  echo 'Usage: bash prepare /absolute/path/to/one-route--*/rlog.zst' >&2
+  exit 2
+fi
+for file in "$@"; do
+  if [[ $file != /* || ! -s $file ]]; then
+    echo 'Expected nonempty rlogs with absolute paths' >&2
+    exit 2
+  fi
+done
+mapfile -d '' -t logs < <(printf '%s\0' "$@" | sort -zV)
+cd "$(dirname "$0")"
+root=$(git rev-parse --show-toplevel)
+mkdir -p work
+if [[ -n $(ls -A work) ]]; then
+  echo 'Use an empty work directory. Do not mix routes or cached trials.' >&2
+  exit 1
+fi
+src=$PWD
+cd work
+mkdir -p src schema/include grid/{refine,pareto}
+
+# This branch changes v1. All reference runs must use the unmodified staging snapshot.
+stock=09abaafb527c1085e8cf13d6da8ee446d527ef0a
+git -C "$root" archive "$stock" -- \
+  openpilot/common/{constants,filter_simple,pid}.py \
+  openpilot/selfdrive/controls/lib/{drive_helpers,latcontrol,latcontrol_torque}.py \
+  openpilot/selfdrive/modeld/{constants,parse_model_outputs}.py \
+  openpilot/sunnypilot/selfdrive/controls/lib/{latcontrol_torque_v0,latcontrol_torque_jerk_aware,latcontrol_torque_ext{,_base,_override}}.py \
+  openpilot/sunnypilot/selfdrive/controls/lib/nnlc/{nnlc,model}.py \
+  openpilot/sunnypilot/neural_network_data/neural_network_lateral_control/TOYOTA_SIENNA.json \
+  opendbc_repo/opendbc/car/{vehicle_model,lateral}.py \
+  opendbc_repo/opendbc/sunnypilot/car/lateral_ext.py | tar -xf - -C src
+
+cp "$root"/openpilot/cereal/{log,custom,deprecated}.capnp schema/
+cp "$root"/opendbc_repo/opendbc/car/car.capnp schema/
+cp "$root"/openpilot/cereal/include/c++.capnp schema/include/
+capnp compile -Ischema -oc++ schema/*.capnp
+pkg-config --exists capnp
+read -ra cflags <<< "$(pkg-config --cflags capnp)"
+read -ra libs <<< "$(pkg-config --libs capnp)"
+cxx=( "${CXX:-c++}" -std=c++20 -O2 -I. -Ischema "${cflags[@]}" )
+"${cxx[@]}" -c schema/*.capnp.c++
+for reader in read extract; do
+  "${cxx[@]}" "$src/$reader.cc" ./*.o -o "$reader" "${libs[@]}"
+  zstd -dcq -- "${logs[@]}" | "./$reader"
+done
